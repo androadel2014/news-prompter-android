@@ -120,6 +120,9 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.video)
     implementation(libs.androidx.camera.view)
+    // CameraX exposes Guava's ListenableFuture (ProcessCameraProvider.getInstance);
+    // without this on the classpath the Kotlin compiler cannot access the class.
+    implementation("com.google.guava:listenablefuture:1.0")
 
     implementation(libs.androidx.work.runtime.ktx)
 
