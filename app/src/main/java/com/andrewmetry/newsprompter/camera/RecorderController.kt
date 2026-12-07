@@ -6,7 +6,11 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Environment
 import android.util.Log
+import android.view.Surface
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
@@ -74,10 +78,20 @@ class RecorderController(context: Context) {
         cameraError = null
         try {
             val cameraProvider = provider ?: awaitProvider().also { provider = it }
-            val preview = Preview.Builder().build().also {
-                it.setSurfaceProvider(previewView.surfaceProvider)
-            }
+            // Preview and video both use the camera's native 16:9 stream. In the portrait-locked
+            // app that is a 9:16 picture, shown in a 9:16 box → no stretching and no cropping.
+            val rotation = previewView.display?.rotation ?: Surface.ROTATION_0
+            val preview = Preview.Builder()
+                .setResolutionSelector(
+                    ResolutionSelector.Builder()
+                        .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                        .build()
+                )
+                .setTargetRotation(rotation)
+                .build()
+                .also { it.setSurfaceProvider(previewView.surfaceProvider) }
             val recorder = Recorder.Builder()
+                .setAspectRatio(AspectRatio.RATIO_16_9)
                 .setQualitySelector(
                     QualitySelector.from(
                         Quality.FHD,
@@ -85,7 +99,7 @@ class RecorderController(context: Context) {
                     )
                 )
                 .build()
-            val capture = VideoCapture.withOutput(recorder)
+            val capture = VideoCapture.Builder(recorder).setTargetRotation(rotation).build()
 
             val wantFront = front && cameraProvider.hasCameraSafe(CameraSelector.DEFAULT_FRONT_CAMERA)
             val selector = when {

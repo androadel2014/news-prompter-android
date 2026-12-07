@@ -40,16 +40,22 @@ data class Script(
     }
 }
 
-/** A filming assignment pushed by the assistant (via FCM + Firestore). */
+/** A filming assignment: one JSON file the assistant writes into the Drive "Assignments" folder. */
 data class Assignment(
     val id: String,
     val headline: String,
-    /** Null until the full script has been received or fetched from Firestore. */
+    /** Null until the JSON file has been downloaded from Drive (e.g. right after a push). */
     val script: String?,
     val receivedAt: Long,
     val createdAt: Long?,
     val opened: Boolean = false,
     val hidden: Boolean = false,
+    /** Drive file id + name of the assignment JSON (null for a push that hasn't synced yet). */
+    val driveFileId: String? = null,
+    val driveFileName: String? = null,
+    val driveModified: String? = null,
+    /** True once the file has been renamed with the DONE_ prefix. */
+    val done: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("id", id)
@@ -59,6 +65,10 @@ data class Assignment(
         .put("createdAt", createdAt ?: JSONObject.NULL)
         .put("opened", opened)
         .put("hidden", hidden)
+        .put("driveFileId", driveFileId ?: JSONObject.NULL)
+        .put("driveFileName", driveFileName ?: JSONObject.NULL)
+        .put("driveModified", driveModified ?: JSONObject.NULL)
+        .put("done", done)
 
     companion object {
         fun fromJson(o: JSONObject) = Assignment(
@@ -69,6 +79,10 @@ data class Assignment(
             createdAt = o.optNullableLong("createdAt"),
             opened = o.optBoolean("opened"),
             hidden = o.optBoolean("hidden"),
+            driveFileId = o.optNullableString("driveFileId"),
+            driveFileName = o.optNullableString("driveFileName"),
+            driveModified = o.optNullableString("driveModified"),
+            done = o.optBoolean("done"),
         )
     }
 }
@@ -85,14 +99,17 @@ data class Recording(
     val scriptTitle: String,
     val assignmentId: String?,
     val lensFacing: String,
-    /** Destination in Firebase Storage: recordings/<assignment_id or free>/<timestamp>.mp4 */
-    val storagePath: String,
+    /** File name in the Drive "Recordings" folder: <assignmentId or free>__<yyyyMMdd-HHmmss>.mp4 */
+    val remoteName: String,
     val uploadState: UploadState = UploadState.WAITING,
     val progress: Int = 0,
-    /** Resumable-upload session, so an interrupted upload continues where it stopped. */
+    /** Drive resumable-upload session URI, so an interrupted upload continues where it stopped. */
     val sessionUri: String? = null,
     val lastError: String? = null,
     val uploadedAt: Long? = null,
+    val driveFileId: String? = null,
+    /** For assignment recordings: the assignment file has been renamed DONE_ on Drive. */
+    val assignmentMarkedDone: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("id", id)
@@ -103,40 +120,52 @@ data class Recording(
         .put("scriptTitle", scriptTitle)
         .put("assignmentId", assignmentId ?: JSONObject.NULL)
         .put("lensFacing", lensFacing)
-        .put("storagePath", storagePath)
+        .put("remoteName", remoteName)
         .put("uploadState", uploadState.name)
         .put("progress", progress)
         .put("sessionUri", sessionUri ?: JSONObject.NULL)
         .put("lastError", lastError ?: JSONObject.NULL)
         .put("uploadedAt", uploadedAt ?: JSONObject.NULL)
+        .put("driveFileId", driveFileId ?: JSONObject.NULL)
+        .put("assignmentMarkedDone", assignmentMarkedDone)
 
     companion object {
-        fun fromJson(o: JSONObject) = Recording(
+        fun fromJson(o: JSONObject): Recording {
+            // Records from 1.0.6 (Firebase Storage) have no "remoteName": their upload session
+            // belonged to Firebase, so it is dropped and the Drive name is derived again.
+            val legacy = !o.has("remoteName")
+            val createdAt = o.optLong("createdAt")
+            val assignmentId = o.optNullableString("assignmentId")
+            return Recording(
             id = o.getString("id"),
             filePath = o.getString("filePath"),
-            createdAt = o.optLong("createdAt"),
+            createdAt = createdAt,
             durationMs = o.optLong("durationMs"),
             sizeBytes = o.optLong("sizeBytes"),
             scriptTitle = o.optString("scriptTitle"),
-            assignmentId = o.optNullableString("assignmentId"),
+            assignmentId = assignmentId,
             lensFacing = o.optString("lensFacing", "front"),
-            storagePath = o.getString("storagePath"),
+            remoteName = o.optNullableString("remoteName") ?: remoteNameFor(assignmentId, createdAt),
             uploadState = runCatching { UploadState.valueOf(o.optString("uploadState")) }
                 .getOrDefault(UploadState.WAITING),
             progress = o.optInt("progress"),
-            sessionUri = o.optNullableString("sessionUri"),
+            sessionUri = if (legacy) null else o.optNullableString("sessionUri"),
             lastError = o.optNullableString("lastError"),
             uploadedAt = o.optNullableLong("uploadedAt"),
-        )
+            driveFileId = o.optNullableString("driveFileId"),
+            // Legacy uploads never touched Drive assignments; don't try to mark them.
+            assignmentMarkedDone = if (legacy) true else o.optBoolean("assignmentMarkedDone"),
+            )
+        }
 
-        /** recordings/<assignment_id or 'free'>/<yyyy-MM-dd_HH-mm-ss>.mp4 */
-        fun storagePathFor(assignmentId: String?, createdAt: Long): String {
-            val folder = assignmentId
+        /** <assignmentId or free>__<yyyyMMdd-HHmmss>.mp4 */
+        fun remoteNameFor(assignmentId: String?, createdAt: Long): String {
+            val prefix = assignmentId
                 ?.replace(Regex("[^A-Za-z0-9_\\-]"), "_")
                 ?.takeIf { it.isNotBlank() }
                 ?: "free"
-            val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date(createdAt))
-            return "recordings/$folder/$stamp.mp4"
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date(createdAt))
+            return "${prefix}__$stamp.mp4"
         }
     }
 }

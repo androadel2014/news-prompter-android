@@ -74,7 +74,7 @@ class AssignmentRepository(dir: File) {
         }
     }
 
-    /** Merges the latest assignments from Firestore. Returns how many were new. */
+    /** Merges the assignments listed in the Drive "Assignments" folder. Returns how many were new. */
     suspend fun mergeFromCloud(remote: List<Assignment>): Int {
         var added = 0
         store.update { list ->
@@ -89,12 +89,20 @@ class AssignmentRepository(dir: File) {
                         headline = r.headline.ifBlank { old.headline },
                         script = r.script ?: old.script,
                         createdAt = r.createdAt ?: old.createdAt,
+                        driveFileId = r.driveFileId ?: old.driveFileId,
+                        driveFileName = r.driveFileName ?: old.driveFileName,
+                        driveModified = r.driveModified ?: old.driveModified,
+                        done = r.done || old.done,
                     )
                 }
             }
             byId.values.toList()
         }
         return added
+    }
+
+    suspend fun markDone(id: String, newFileName: String?) {
+        store.modify(id) { it.copy(done = true, driveFileName = newFileName ?: it.driveFileName) }
     }
 
     suspend fun markOpened(id: String) {
@@ -138,7 +146,7 @@ class RecordingRepository(dir: File) {
             scriptTitle = scriptTitle,
             assignmentId = assignmentId,
             lensFacing = if (frontCamera) "front" else "back",
-            storagePath = Recording.storagePathFor(assignmentId, createdAt),
+            remoteName = Recording.remoteNameFor(assignmentId, createdAt),
         )
         store.upsert(recording)
         return recording

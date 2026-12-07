@@ -20,3 +20,5 @@ kiko-sender/.venv/
 kiko-sender/downloads/
 kiko-sender/*service-account*.json
 __pycache__/
+kiko-sender/client_secret*.json
+kiko-sender/drive-token.json

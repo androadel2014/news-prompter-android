@@ -4,17 +4,13 @@ import android.Manifest
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -51,7 +47,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -59,17 +54,16 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.andrewmetry.newsprompter.AppGraph
 import com.andrewmetry.newsprompter.camera.RecorderController
 import com.andrewmetry.newsprompter.camera.RecorderEvent
-import com.andrewmetry.newsprompter.cloud.CloudConfig
-import com.andrewmetry.newsprompter.cloud.CloudSync
+import com.andrewmetry.newsprompter.drive.DriveSync
 import com.andrewmetry.newsprompter.data.PrompterLimits
 import com.andrewmetry.newsprompter.data.TextTools
 import com.andrewmetry.newsprompter.ui.Routes
 import com.andrewmetry.newsprompter.ui.components.ConfirmDialog
 import com.andrewmetry.newsprompter.ui.components.EmptyState
 import com.andrewmetry.newsprompter.ui.components.QuietButton
-import com.andrewmetry.newsprompter.ui.components.StatusPill
-import com.andrewmetry.newsprompter.ui.components.forContent
+import com.andrewmetry.newsprompter.ui.components.rememberDriveSignIn
 import com.andrewmetry.newsprompter.ui.theme.NP
+import com.andrewmetry.newsprompter.util.Format
 import com.andrewmetry.newsprompter.util.OnResume
 import com.andrewmetry.newsprompter.util.findActivity
 import com.andrewmetry.newsprompter.util.hasPermission
@@ -78,12 +72,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-/**
- * Auto-scroll speed: 1 unit = 1 dp per second (so the default 38 moves the text 38 dp/s).
- * This is the single constant to tune if the feel must match the web prompter more exactly.
- */
-private const val SPEED_DP_PER_SECOND_PER_UNIT = 1.0f
-
 @Composable
 fun PrompterScreen(
     kind: String,
@@ -91,43 +79,66 @@ fun PrompterScreen(
     onBack: () -> Unit,
     onOpenRecordings: () -> Unit,
 ) {
-    val isAssignment = kind == Routes.KIND_ASSIGNMENT
+    // The script picker switches source in place (HTML: sel.onchange → load()).
+    var srcKind by rememberSaveable { mutableStateOf(kind) }
+    var srcId by rememberSaveable { mutableStateOf(id) }
+    val isAssignment = srcKind == Routes.KIND_ASSIGNMENT
+
     val scripts by AppGraph.scripts.items.collectAsState()
     val assignments by AppGraph.assignments.items.collectAsState()
-    val script = if (!isAssignment) scripts.firstOrNull { it.id == id } else null
-    val assignment = if (isAssignment) assignments.firstOrNull { it.id == id } else null
+    val script = if (!isAssignment) scripts.firstOrNull { it.id == srcId } else null
+    val assignment = if (isAssignment) assignments.firstOrNull { it.id == srcId } else null
     val title = script?.title ?: assignment?.headline ?: ""
     val body = script?.body ?: assignment?.script
 
+    val pickerItems = remember(scripts, assignments) {
+        scripts.sortedByDescending { it.updatedAt }.map { PickerItem(Routes.KIND_SCRIPT, it.id, it.title) } +
+            assignments.filter { !it.hidden }
+                .sortedByDescending { it.createdAt ?: it.receivedAt }
+                .map {
+                    PickerItem(
+                        Routes.KIND_ASSIGNMENT, it.id, it.headline,
+                        subtitle = (if (it.done) "Filmed (DONE) · " else "") + Format.dateTime(it.createdAt ?: it.receivedAt),
+                    )
+                }
+    }
+
     var loadError by remember { mutableStateOf<String?>(null) }
+    var needsSignIn by remember { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
 
     if (isAssignment) {
-        LaunchedEffect(id, attempt) {
-            AppGraph.assignments.markOpened(id)
-            if (AppGraph.assignments.get(id)?.script != null) return@LaunchedEffect
+        LaunchedEffect(srcId, attempt) {
+            AppGraph.assignments.markOpened(srcId)
+            if (AppGraph.assignments.get(srcId)?.script != null) return@LaunchedEffect
             loadError = null
-            val result = runCatching { CloudSync.fetchAssignment(id) }
-            val fetched = result.getOrNull()
-            if (fetched != null) {
-                AppGraph.assignments.receive(fetched.id, fetched.headline, fetched.script, fetched.createdAt)
+            needsSignIn = false
+            if (!DriveSync.isSignedIn) {
+                needsSignIn = true
+                loadError = "This assignment's script is in Google Drive. Sign in with Google to load it."
+                return@LaunchedEffect
             }
-            if (fetched?.script == null) {
-                loadError = when {
-                    !CloudConfig.isConfigured(AppGraph.app) ->
-                        "Cloud isn't connected in this build yet, so the script can't be downloaded."
-                    result.isFailure -> CloudSync.friendlyMessage(result.exceptionOrNull()!!)
-                    else -> "This assignment wasn't found. Your assistant may have deleted it."
-                }
+            val result = DriveSync.refreshAssignments()
+            if (AppGraph.assignments.get(srcId)?.script == null) {
+                loadError = result.exceptionOrNull()?.let { DriveSync.friendlyMessage(it) }
+                    ?: "This assignment isn't in the Drive Assignments folder yet. Tap Try again in a moment."
             }
         }
     }
 
+    val signIn = rememberDriveSignIn { ok, _ -> if (ok) attempt++ }
+
     when {
         body != null -> PrompterContent(
+            sourceKey = "$srcKind:$srcId",
             title = title,
             body = body,
-            assignmentId = if (isAssignment) id else null,
+            assignmentId = if (isAssignment) srcId else null,
+            pickerItems = pickerItems,
+            onPick = { item ->
+                srcKind = item.kind
+                srcId = item.id
+            },
             onBack = onBack,
             onOpenRecordings = onOpenRecordings,
         )
@@ -141,11 +152,11 @@ fun PrompterScreen(
         }
         loadError != null -> CenteredMessage(onBack) {
             EmptyState(
-                title = "Couldn't load the script",
+                title = if (needsSignIn) "Connect Google Drive" else "Couldn't load the script",
                 message = loadError!!,
-                glyph = "!",
-                actionLabel = "Try again",
-                onAction = { attempt++ },
+                glyph = if (needsSignIn) "G" else "!",
+                actionLabel = if (needsSignIn) "Sign in with Google" else "Try again",
+                onAction = { if (needsSignIn) signIn() else attempt++ },
             )
         }
         else -> CenteredMessage(onBack) {
@@ -153,7 +164,7 @@ fun PrompterScreen(
                 CircularProgressIndicator(color = NP.Gold)
                 Spacer(Modifier.height(16.dp))
                 Text(
-                    if (assignment != null) "Loading “${assignment.headline}”…" else "Loading the script…",
+                    if (assignment != null) "Loading “${assignment.headline}” from Google Drive…" else "Loading the script…",
                     style = MaterialTheme.typography.bodyLarge,
                     color = NP.Muted,
                     textAlign = TextAlign.Center,
@@ -183,9 +194,12 @@ private fun CenteredMessage(onBack: () -> Unit, content: @Composable () -> Unit)
 
 @Composable
 private fun PrompterContent(
+    sourceKey: String,
     title: String,
     body: String,
     assignmentId: String?,
+    pickerItems: List<PickerItem>,
+    onPick: (PickerItem) -> Unit,
     onBack: () -> Unit,
     onOpenRecordings: () -> Unit,
 ) {
@@ -205,84 +219,38 @@ private fun PrompterContent(
     }
     var viewportPx by remember { mutableFloatStateOf(0f) }
     var playing by remember { mutableStateOf(false) }
-    var jumping by remember { mutableStateOf(false) }
     var fontAnchor by remember { mutableStateOf<Int?>(null) }
 
-    // The paragraph whose top has crossed the reading guide (38% down the script area).
+    val guidePx = viewportPx * PrompterLimits.GUIDE_FRACTION
+    val jumpOffsetPx = PrompterLimits.JUMP_OFFSET_DP * density
+    val tolerancePx = PrompterLimits.CURRENT_TOLERANCE_DP * density
+
+    // HTML currentParaIdx(): last paragraph with offsetTop − guide ≤ scrollTop + 20.
     val currentIndex by remember(paragraphs) {
         derivedStateOf {
-            val line = scrollState.value + viewportPx * PrompterLimits.GUIDE_FRACTION + 2f
+            val limit = scrollState.value + viewportPx * PrompterLimits.GUIDE_FRACTION + tolerancePx
             var index = 0
             for (i in tops.indices) {
                 val top = tops[i]
-                if (!top.isNaN() && top <= line) index = i
+                if (!top.isNaN() && top <= limit) index = i
             }
             index
         }
     }
 
-    // ── Keep the screen awake for as long as the prompter is open ──
-    DisposableEffect(view) {
-        view.keepScreenOn = true
-        onDispose { view.keepScreenOn = false }
+    // HTML load(): a newly picked script starts at the top, paused.
+    LaunchedEffect(sourceKey) {
+        playing = false
+        scrollState.scrollTo(0)
     }
 
-    // ── Fullscreen: hide status + navigation bars (swipe to peek) ──
-    val activity = remember(context) { context.findActivity() }
-    DisposableEffect(settings.fullscreen, activity) {
-        val window = activity?.window
-        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
-        if (settings.fullscreen) {
-            controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller?.hide(WindowInsetsCompat.Type.systemBars())
-        } else {
-            controller?.show(WindowInsetsCompat.Type.systemBars())
-        }
-        onDispose { controller?.show(WindowInsetsCompat.Type.systemBars()) }
-    }
-
-    // ── Smooth, frame-based auto-scroll ──
-    val speed by rememberUpdatedState(settings.speed)
-    LaunchedEffect(playing) {
-        if (!playing) return@LaunchedEffect
-        var lastFrame = -1L
-        while (isActive && playing) {
-            val now = withFrameNanos { it }
-            if (lastFrame > 0 && !jumping) {
-                val dt = ((now - lastFrame) / 1_000_000_000f).coerceAtMost(0.1f)
-                scrollState.dispatchRawDelta(speed * SPEED_DP_PER_SECOND_PER_UNIT * density * dt)
-                if (scrollState.maxValue in 1..scrollState.value) playing = false
-            }
-            lastFrame = now
-        }
-    }
-
-    // ── Keep the same paragraph on the guide when the text size changes ──
-    LaunchedEffect(settings.fontSize) {
-        val anchor = fontAnchor ?: return@LaunchedEffect
-        withFrameNanos { }
-        withFrameNanos { }
-        val top = tops.getOrNull(anchor)
-        if (top != null && !top.isNaN()) {
-            val target = (top - viewportPx * PrompterLimits.GUIDE_FRACTION).roundToInt().coerceAtLeast(0)
-            scrollState.scrollTo(target)
-        }
-        fontAnchor = null
-    }
-
+    // HTML goPara(): scrollTop = max(0, offsetTop − guide + 10) — an instant jump.
     fun jumpTo(index: Int) {
         val i = index.coerceIn(0, paragraphs.lastIndex)
         val top = tops.getOrNull(i) ?: return
         if (top.isNaN()) return
-        val target = (top - viewportPx * PrompterLimits.GUIDE_FRACTION).roundToInt().coerceAtLeast(0)
-        scope.launch {
-            jumping = true
-            try {
-                scrollState.animateScrollTo(target, tween(420, easing = FastOutSlowInEasing))
-            } finally {
-                jumping = false
-            }
-        }
+        val target = (top - guidePx + jumpOffsetPx).roundToInt().coerceAtLeast(0)
+        scope.launch { scrollState.scrollTo(target) }
     }
 
     // ── Camera + recording ──
@@ -301,23 +269,79 @@ private fun PrompterContent(
         cameraGranted = context.hasPermission(Manifest.permission.CAMERA)
         micGranted = context.hasPermission(Manifest.permission.RECORD_AUDIO)
     }
-    DisposableEffect(recorder) {
-        onDispose { recorder.stop() }
-    }
+    DisposableEffect(recorder) { onDispose { recorder.stop() } }
     LaunchedEffect(recorder) {
         recorder.events.collect { event ->
             when (event) {
                 is RecorderEvent.Saved -> {
-                    val result = snackbar.showSnackbar(
-                        message = "Recording saved — it's uploading to your assistant.",
-                        actionLabel = "View recordings",
-                        duration = SnackbarDuration.Long,
-                    )
+                    val message = if (DriveSync.isSignedIn) "Video saved — uploading to Google Drive."
+                    else "Video saved on this phone. It uploads once you sign in to Google Drive."
+                    val result = snackbar.showSnackbar(message, actionLabel = "View recordings", duration = SnackbarDuration.Long)
                     if (result == SnackbarResult.ActionPerformed) onOpenRecordings()
                 }
                 is RecorderEvent.Failed -> snackbar.showSnackbar(event.message)
             }
         }
+    }
+
+    // ── Screen awake: the toggle (HTML default off) — and ALWAYS while playing or recording ──
+    val awakeNow = settings.keepAwake || playing || recorder.isRecording
+    DisposableEffect(view, awakeNow) {
+        view.keepScreenOn = awakeNow
+        onDispose { view.keepScreenOn = false }
+    }
+
+    // ── Fullscreen: hide status + navigation bars (swipe to peek) ──
+    val activity = remember(context) { context.findActivity() }
+    DisposableEffect(settings.fullscreen, activity) {
+        val window = activity?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        if (settings.fullscreen) {
+            controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller?.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose { controller?.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+
+    // ── Auto-scroll: exact port of HTML step(): pos += speed × min(dt, 0.05 s) (CSS px = dp) ──
+    val speed by rememberUpdatedState(settings.speed)
+    LaunchedEffect(playing) {
+        if (!playing) return@LaunchedEffect
+        var lastFrame = -1L
+        var carry = 0f
+        while (isActive && playing) {
+            val now = withFrameNanos { it }
+            if (lastFrame > 0) {
+                val dt = ((now - lastFrame) / 1_000_000_000f).coerceAtMost(PrompterLimits.MAX_FRAME_SECONDS)
+                val delta = speed * density * dt + carry
+                val consumed = scrollState.dispatchRawDelta(delta)
+                carry = (delta - consumed).coerceIn(0f, 1f)
+                // HTML: stop when scrollTop ≥ scrollHeight − clientHeight − 2
+                if (scrollState.maxValue in 1..(scrollState.value + 2)) playing = false
+            }
+            lastFrame = now
+        }
+    }
+
+    // HTML: any manual drag while playing pauses auto-scroll and keeps the new position.
+    LaunchedEffect(scrollState) {
+        scrollState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start && playing) playing = false
+        }
+    }
+
+    // Keep the same paragraph on the guide when the font size changes.
+    LaunchedEffect(settings.fontSize) {
+        val anchor = fontAnchor ?: return@LaunchedEffect
+        withFrameNanos { }
+        withFrameNanos { }
+        val top = tops.getOrNull(anchor)
+        if (top != null && !top.isNaN()) {
+            scrollState.scrollTo((top - viewportPx * PrompterLimits.GUIDE_FRACTION + jumpOffsetPx).roundToInt().coerceAtLeast(0))
+        }
+        fontAnchor = null
     }
 
     var confirmLeave by remember { mutableStateOf(false) }
@@ -332,22 +356,10 @@ private fun PrompterContent(
     val canRecord = settings.cameraEnabled && cameraGranted && recorder.cameraReady
 
     val actions = PrompterActions(
-        togglePlay = {
-            if (!playing && scrollState.maxValue in 1..scrollState.value) {
-                scope.launch { scrollState.scrollTo(0) }
-            }
-            playing = !playing
-        },
-        restart = {
-            scope.launch {
-                jumping = true
-                try {
-                    scrollState.animateScrollTo(0, tween(500, easing = FastOutSlowInEasing))
-                } finally {
-                    jumping = false
-                }
-            }
-        },
+        back = { requestBack() },
+        pickScript = { item -> if (!recorder.isRecording) onPick(item) },
+        togglePlay = { playing = !playing },
+        restart = { scope.launch { scrollState.scrollTo(0) } }, // HTML: scrollTop = 0, keeps playing state
         previous = { jumpTo(currentIndex - 1) },
         next = { jumpTo(currentIndex + 1) },
         stepSpeed = { delta -> AppGraph.settings.update { it.copy(speed = it.speed + delta) } },
@@ -362,30 +374,19 @@ private fun PrompterContent(
         },
         toggleMirror = { AppGraph.settings.update { it.copy(mirror = !it.mirror) } },
         toggleFullscreen = { AppGraph.settings.update { it.copy(fullscreen = !it.fullscreen) } },
+        toggleKeepAwake = { AppGraph.settings.update { it.copy(keepAwake = !it.keepAwake) } },
         toggleCamera = {
             if (!recorder.isRecording) AppGraph.settings.update { it.copy(cameraEnabled = !it.cameraEnabled) }
         },
         switchCamera = {
             if (!recorder.isRecording) AppGraph.settings.update { it.copy(frontCamera = !it.frontCamera) }
         },
-        setScriptOnTop = { top -> AppGraph.settings.update { it.copy(scriptOnTop = top) } },
         setCameraAbove = { above -> AppGraph.settings.update { it.copy(scriptOnTop = !above) } },
         hideControls = { AppGraph.settings.update { it.copy(controlsHidden = true) } },
         showControls = { AppGraph.settings.update { it.copy(controlsHidden = false) } },
-        toggleMoreOptions = { AppGraph.settings.update { it.copy(moreOptionsOpen = !it.moreOptionsOpen) } },
         toggleRecord = {
             if (recorder.isRecording) recorder.stop()
-            else if (!settings.cameraEnabled) {
-                // Camera was off: turn it back on instead of doing nothing.
-                AppGraph.settings.update { it.copy(cameraEnabled = true) }
-            } else if (!cameraGranted || !micGranted) {
-                // No preview / dead button until permission is granted: tapping
-                // record asks for it (or opens phone settings if already denied).
-                if (askedCamera) context.openAppSettings()
-                else permissionLauncher.launch(
-                    arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
-                )
-            } else if (canRecord) recorder.start(scriptTitle = title, assignmentId = assignmentId)
+            else if (canRecord) recorder.start(scriptTitle = title, assignmentId = assignmentId)
         },
     )
 
@@ -400,24 +401,37 @@ private fun PrompterContent(
                 .padding(inner)
                 .safeDrawingPadding()
         ) {
-            if (!settings.controlsHidden) {
-                TopStrip(
-                    title = title,
-                    currentIndex = currentIndex,
-                    total = paragraphs.size,
-                    playing = playing,
-                    isAssignment = assignmentId != null,
-                    onBack = { requestBack() },
-                )
-            }
-
             BoxWithConstraints(
                 Modifier
                     .weight(1f)
                     .fillMaxWidth()
             ) {
-                val landscape = maxWidth > maxHeight
-                val scriptPane: @Composable (Modifier) -> Unit = { m ->
+                // Small camera strip (~28% of the area, portrait 9:16 preview); the script gets the rest.
+                val stripHeight = (maxHeight * 0.28f).coerceIn(120.dp, 230.dp)
+                val strip: @Composable () -> Unit = {
+                    CameraStrip(
+                        controller = recorder,
+                        front = settings.frontCamera,
+                        cameraGranted = cameraGranted,
+                        micGranted = micGranted,
+                        askedBefore = askedCamera,
+                        onAllowCamera = {
+                            permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+                        },
+                        onAllowMic = {
+                            if (askedCamera) context.openAppSettings()
+                            else permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                        },
+                        onOpenSettings = { context.openAppSettings() },
+                        onSwitchCamera = actions.switchCamera,
+                        onTurnCameraOff = actions.toggleCamera,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(stripHeight),
+                    )
+                }
+                Column(Modifier.fillMaxSize()) {
+                    if (settings.cameraEnabled && settings.cameraAbove) strip()
                     PrompterText(
                         paragraphs = paragraphs,
                         fontSize = settings.fontSize,
@@ -427,57 +441,11 @@ private fun PrompterContent(
                         currentIndex = currentIndex,
                         onViewportHeight = { viewportPx = it },
                         onTapParagraph = { jumpTo(it) },
-                        modifier = m,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
                     )
-                }
-                val cameraPane: @Composable (Modifier) -> Unit = { m ->
-                    if (cameraGranted) {
-                        CameraPane(
-                            controller = recorder,
-                            front = settings.frontCamera,
-                            micGranted = micGranted,
-                            onAllowMic = {
-                                if (askedCamera) context.openAppSettings()
-                                else permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
-                            },
-                            onSwitchCamera = actions.switchCamera,
-                            modifier = m,
-                        )
-                    } else {
-                        CameraPermissionCard(
-                            askedBefore = askedCamera,
-                            onAllow = {
-                                permissionLauncher.launch(
-                                    arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
-                                )
-                            },
-                            onOpenSettings = { context.openAppSettings() },
-                            onTurnCameraOff = actions.toggleCamera,
-                            modifier = m,
-                        )
-                    }
-                }
-
-                when {
-                    !settings.cameraEnabled -> scriptPane(Modifier.fillMaxSize())
-                    landscape -> Row(Modifier.fillMaxSize()) {
-                        if (settings.cameraAbove) {
-                            cameraPane(Modifier.weight(0.42f).fillMaxHeight().padding(8.dp))
-                            scriptPane(Modifier.weight(0.58f).fillMaxHeight())
-                        } else {
-                            scriptPane(Modifier.weight(0.58f).fillMaxHeight())
-                            cameraPane(Modifier.weight(0.42f).fillMaxHeight().padding(8.dp))
-                        }
-                    }
-                    else -> Column(Modifier.fillMaxSize()) {
-                        if (settings.cameraAbove) {
-                            cameraPane(Modifier.weight(0.4f).fillMaxWidth().padding(8.dp))
-                            scriptPane(Modifier.weight(0.6f).fillMaxWidth())
-                        } else {
-                            scriptPane(Modifier.weight(0.6f).fillMaxWidth())
-                            cameraPane(Modifier.weight(0.4f).fillMaxWidth().padding(8.dp))
-                        }
-                    }
+                    if (settings.cameraEnabled && !settings.cameraAbove) strip()
                 }
             }
 
@@ -493,7 +461,11 @@ private fun PrompterContent(
             } else {
                 ControlPanel(
                     settings = settings,
+                    title = title,
+                    pickerItems = pickerItems,
+                    selectedKey = sourceKey,
                     playing = playing,
+                    awakeNow = awakeNow,
                     isRecording = recorder.isRecording,
                     elapsedMs = recorder.elapsedMs,
                     canRecord = canRecord,
@@ -508,7 +480,7 @@ private fun PrompterContent(
     if (confirmLeave) {
         ConfirmDialog(
             title = "Stop recording and leave?",
-            message = "The video you've filmed so far will be saved and uploaded to your assistant.",
+            message = "The video you've filmed so far will be saved and uploaded to Google Drive.",
             confirmLabel = "Stop and leave",
             dismissLabel = "Keep recording",
             destructive = false,
@@ -519,42 +491,5 @@ private fun PrompterContent(
             },
             onDismiss = { confirmLeave = false },
         )
-    }
-}
-
-@Composable
-private fun TopStrip(
-    title: String,
-    currentIndex: Int,
-    total: Int,
-    playing: Boolean,
-    isAssignment: Boolean,
-    onBack: () -> Unit,
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .background(NP.Background)
-            .padding(start = 4.dp, end = 12.dp, top = 2.dp, bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        QuietButton("‹ Back", onClick = onBack, tint = NP.Text)
-        Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleMedium.forContent(title),
-                color = NP.Text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Text(
-                "Paragraph ${currentIndex + 1} of $total" + if (playing) " · Scrolling" else " · Paused",
-                style = MaterialTheme.typography.bodySmall,
-                color = if (playing) NP.Gold else NP.Faint,
-            )
-        }
-        if (isAssignment) StatusPill("Assignment", NP.Gold)
     }
 }

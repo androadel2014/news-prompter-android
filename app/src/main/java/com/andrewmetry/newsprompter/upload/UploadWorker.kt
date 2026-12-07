@@ -1,8 +1,6 @@
 package com.andrewmetry.newsprompter.upload
 
 import android.content.Context
-import android.net.Uri
-import android.os.Build
 import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
@@ -14,27 +12,27 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.andrewmetry.newsprompter.AppGraph
-import com.andrewmetry.newsprompter.cloud.CloudConfig
-import com.andrewmetry.newsprompter.cloud.CloudSync
+import com.andrewmetry.newsprompter.data.Recording
 import com.andrewmetry.newsprompter.data.UploadState
-import com.google.firebase.storage.FirebaseStorage
-import com.google.firebase.storage.StorageMetadata
-import com.google.firebase.storage.UploadTask
+import com.andrewmetry.newsprompter.drive.ChunkResult
+import com.andrewmetry.newsprompter.drive.DriveApi
+import com.andrewmetry.newsprompter.drive.DriveConfig
+import com.andrewmetry.newsprompter.drive.DriveNotSignedInException
+import com.andrewmetry.newsprompter.drive.DriveSessionExpiredException
+import com.andrewmetry.newsprompter.drive.DriveSync
+import com.andrewmetry.newsprompter.upload.UploadWorker.Companion.KEY_RECORDING_ID
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Uploads one recording to Firebase Storage with a resumable session.
- * The session URI is saved as the upload goes, so if the app is closed, the phone
- * reboots or the network drops, the next attempt continues instead of starting over.
+ * Uploads one recording into the Drive "Recordings" folder with a resumable session,
+ * in 8 MiB chunks. The session URI and progress are saved after every chunk, so if the
+ * app is closed, the phone restarts or the network drops, the next run continues from the
+ * last confirmed byte. When the recording belongs to an assignment, the assignment's Drive
+ * file is then renamed DONE_<name>.
  */
 class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
@@ -42,7 +40,7 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val id = inputData.getString(KEY_RECORDING_ID) ?: return Result.failure()
         val repo = AppGraph.recordings
         val recording = repo.get(id) ?: return Result.success() // deleted meanwhile
-        if (recording.uploadState == UploadState.UPLOADED) return Result.success()
+        if (recording.uploadState == UploadState.UPLOADED) return markAssignmentDone(recording)
 
         val file = File(recording.filePath)
         if (!file.exists() || file.length() == 0L) {
@@ -51,109 +49,118 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             }
             return Result.failure()
         }
-        if (!CloudConfig.isConfigured(applicationContext)) {
+        if (!DriveSync.isSignedIn) {
             repo.modify(id) {
                 it.copy(
                     uploadState = UploadState.WAITING,
-                    lastError = "Cloud isn't connected yet — the app needs its Firebase file (README). The video is safe on this phone.",
+                    lastError = "Waiting for Google Drive — tap Sign in with Google. The video is safe on this phone.",
                 )
             }
-            return Result.failure()
+            return Result.failure() // re-queued automatically after sign-in
         }
 
         repo.modify(id) { it.copy(uploadState = UploadState.UPLOADING, lastError = null) }
+        val total = file.length()
 
-        var task: UploadTask? = null
-        val resumedFrom = recording.sessionUri
         return try {
-            CloudSync.ensureSignedIn()
-            val ref = FirebaseStorage.getInstance().reference.child(recording.storagePath)
-            val metadata = StorageMetadata.Builder()
-                .setContentType("video/mp4")
-                .setCustomMetadata("scriptTitle", recording.scriptTitle.take(500))
-                .setCustomMetadata("assignmentId", recording.assignmentId ?: "free")
-                .setCustomMetadata("durationMs", recording.durationMs.toString())
-                .setCustomMetadata("recordedAt", recording.createdAt.toString())
-                .setCustomMetadata("camera", recording.lensFacing)
-                .setCustomMetadata("device", "${Build.MANUFACTURER} ${Build.MODEL}")
-                .build()
-            val source = Uri.fromFile(file)
-            val upload = if (resumedFrom != null) {
-                ref.putFile(source, metadata, Uri.parse(resumedFrom))
-            } else {
-                ref.putFile(source, metadata)
-            }
-            task = upload
+            var session = recording.sessionUri
+            var offset = 0L
+            var driveFileId: String? = null
 
-            val latestPercent = AtomicInteger(recording.progress)
-            val latestSession = AtomicReference<String?>(recording.sessionUri)
-            upload.addOnProgressListener { snap ->
-                snap.uploadSessionUri?.let { latestSession.set(it.toString()) }
-                if (snap.totalByteCount > 0) {
-                    latestPercent.set(((snap.bytesTransferred * 100) / snap.totalByteCount).toInt())
+            if (session != null) {
+                try {
+                    when (val r = DriveApi.withToken { DriveApi.queryResumable(it, session!!, total) }) {
+                        is ChunkResult.Partial -> offset = r.nextOffset
+                        is ChunkResult.Done -> driveFileId = r.fileId
+                    }
+                } catch (e: DriveSessionExpiredException) {
+                    session = null
                 }
             }
+            if (driveFileId == null && session == null) {
+                session = DriveApi.withToken {
+                    DriveApi.startResumable(it, DriveConfig.RECORDINGS_FOLDER_ID, recording.remoteName, "video/mp4", total)
+                }
+                offset = 0L
+                val newSession = session
+                repo.modify(id) { it.copy(sessionUri = newSession, progress = 0) }
+            }
 
-            coroutineScope {
-                val saver = launch {
-                    var savedPercent = -1
-                    var savedSession: String? = recording.sessionUri
-                    while (isActive) {
-                        delay(700)
-                        val p = latestPercent.get()
-                        val s = latestSession.get()
-                        if (p != savedPercent || s != savedSession) {
-                            repo.modify(id) {
-                                it.copy(
-                                    uploadState = UploadState.UPLOADING,
-                                    progress = p,
-                                    sessionUri = s ?: it.sessionUri,
-                                )
-                            }
-                            savedPercent = p
-                            savedSession = s
+            while (driveFileId == null) {
+                val length = minOf(DriveApi.CHUNK_SIZE, total - offset)
+                val result = if (length <= 0) {
+                    DriveApi.withToken { DriveApi.queryResumable(it, session!!, total) }
+                } else {
+                    DriveApi.withToken { DriveApi.putChunk(it, session!!, file, offset, length, total) }
+                }
+                when (result) {
+                    is ChunkResult.Done -> driveFileId = result.fileId
+                    is ChunkResult.Partial -> {
+                        if (length <= 0 && result.nextOffset >= total) {
+                            throw java.io.IOException("Drive has all the bytes but didn't confirm the file.")
+                        }
+                        offset = result.nextOffset
+                        val percent = ((offset * 100) / total).toInt().coerceIn(0, 99)
+                        val currentSession = session
+                        repo.modify(id) {
+                            it.copy(uploadState = UploadState.UPLOADING, progress = percent, sessionUri = currentSession)
                         }
                     }
                 }
-                try {
-                    upload.await()
-                } finally {
-                    saver.cancel()
-                }
             }
 
-            repo.modify(id) {
+            val fileId = driveFileId
+            val uploaded = repo.modify(id) {
                 it.copy(
                     uploadState = UploadState.UPLOADED,
                     progress = 100,
                     sessionUri = null,
                     lastError = null,
                     uploadedAt = System.currentTimeMillis(),
+                    driveFileId = fileId,
                 )
-            }
-            Result.success()
+            } ?: return Result.success()
+            markAssignmentDone(uploaded)
         } catch (e: CancellationException) {
-            // WorkManager stopped us (network lost, time limit, app update). Pause keeps the
-            // resumable session alive; the next run continues from the saved session URI.
-            runCatching { task?.pause() }
-            AppGraph.appScope.launch {
-                repo.modify(id) { if (it.uploadState == UploadState.UPLOADING) it.copy(uploadState = UploadState.WAITING) else it }
+            // WorkManager stopped us (network lost, time limit). The session URI is saved,
+            // so the next run resumes from the last confirmed chunk.
+            withContext(NonCancellable) {
+                repo.modify(id) {
+                    if (it.uploadState == UploadState.UPLOADING) it.copy(uploadState = UploadState.WAITING) else it
+                }
             }
             throw e
+        } catch (e: DriveNotSignedInException) {
+            repo.modify(id) {
+                it.copy(uploadState = UploadState.WAITING, lastError = (e.message ?: "Sign in to Google Drive.") + " The video is safe on this phone.")
+            }
+            Result.failure()
         } catch (e: Exception) {
             Log.w(TAG, "Upload failed for $id (attempt $runAttemptCount)", e)
             val giveUp = runAttemptCount >= MAX_ATTEMPTS
             repo.modify(id) {
                 it.copy(
                     uploadState = UploadState.WAITING,
-                    // A broken resume session is discarded so the next try starts cleanly.
-                    sessionUri = if (resumedFrom != null) null else it.sessionUri,
-                    progress = if (resumedFrom != null) 0 else it.progress,
-                    lastError = CloudSync.friendlyMessage(e) +
+                    lastError = DriveSync.friendlyMessage(e) +
                         if (giveUp) " Tap Upload to try again." else " Trying again automatically.",
                 )
             }
             if (giveUp) Result.failure() else Result.retry()
+        }
+    }
+
+    private suspend fun markAssignmentDone(recording: Recording): Result {
+        val assignmentId = recording.assignmentId
+        if (assignmentId == null || recording.assignmentMarkedDone) return Result.success()
+        return try {
+            DriveSync.markDone(assignmentId)
+            AppGraph.recordings.modify(recording.id) { it.copy(assignmentMarkedDone = true) }
+            Result.success()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Couldn't mark assignment $assignmentId as DONE", e)
+            if (runAttemptCount >= MAX_ATTEMPTS) Result.failure() else Result.retry()
         }
     }
 
@@ -169,7 +176,7 @@ object UploadScheduler {
 
     fun enqueue(context: Context, recordingId: String, restart: Boolean = false) {
         val request = OneTimeWorkRequestBuilder<UploadWorker>()
-            .setInputData(workDataOf(UploadWorker.KEY_RECORDING_ID to recordingId))
+            .setInputData(workDataOf(KEY_RECORDING_ID to recordingId))
             .setConstraints(
                 Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -189,14 +196,18 @@ object UploadScheduler {
         WorkManager.getInstance(context).cancelUniqueWork(workName(recordingId))
     }
 
-    /** Called at app start: re-queues every recording that isn't uploaded yet. */
+    /** App start / sign-in: re-queue every recording not uploaded yet (or not yet marked DONE). */
     suspend fun reconcile(context: Context) {
         val repo = AppGraph.recordings
-        repo.current.filter { it.uploadState != UploadState.UPLOADED }.forEach { rec ->
+        repo.current.forEach { rec ->
+            val needsUpload = rec.uploadState != UploadState.UPLOADED
+            val needsDoneMark = rec.uploadState == UploadState.UPLOADED &&
+                rec.assignmentId != null && !rec.assignmentMarkedDone
+            if (!needsUpload && !needsDoneMark) return@forEach
             if (rec.uploadState == UploadState.UPLOADING) {
                 repo.modify(rec.id) { it.copy(uploadState = UploadState.WAITING) }
             }
-            if (File(rec.filePath).exists()) enqueue(context, rec.id)
+            if (needsDoneMark || File(rec.filePath).exists()) enqueue(context, rec.id)
         }
     }
 }

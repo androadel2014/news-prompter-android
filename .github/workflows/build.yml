@@ -27,8 +27,6 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools platforms;android-36 build-tools;36.0.0
 
       - name: Set up Gradle (with caching)
         uses: gradle/actions/setup-gradle@v4
@@ -46,7 +44,7 @@ jobs:
             echo "Using the committed app/google-services.json."
           fi
           if grep -q "newsprompter-placeholder" app/google-services.json; then
-            echo "::warning title=Firebase not configured::app/google-services.json is still the placeholder. The app builds and the teleprompter/camera work, but push assignments and uploads stay off until you add the real file (README, Firebase setup)."
+            echo "::warning title=Firebase not configured::app/google-services.json is still the placeholder. The app builds and the prompter, camera and Google Drive work, but push notifications stay off until you set the GOOGLE_SERVICES_JSON secret (README, Firebase setup)."
           fi
 
       - name: Decode upload keystore
@@ -59,12 +57,6 @@ jobs:
           fi
           echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload-keystore.jks"
           echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/upload-keystore.jks" >> "$GITHUB_ENV"
-
-      - name: Debug compile classpath (futures/guava resolution)
-        continue-on-error: true
-        run: |
-          chmod +x ./gradlew
-          ./gradlew --no-daemon :app:dependencies --configuration releaseCompileClasspath | grep -iE "guava|concurrent|listenable" || true
 
       - name: Build signed release bundle
         env:

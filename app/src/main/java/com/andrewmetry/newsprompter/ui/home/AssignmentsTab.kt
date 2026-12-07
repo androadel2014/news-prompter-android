@@ -33,8 +33,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.andrewmetry.newsprompter.AppGraph
-import com.andrewmetry.newsprompter.cloud.CloudStatus
-import com.andrewmetry.newsprompter.cloud.CloudSync
+import com.andrewmetry.newsprompter.drive.DriveStatus
+import com.andrewmetry.newsprompter.drive.DriveSync
+import com.andrewmetry.newsprompter.ui.components.rememberDriveSignIn
 import com.andrewmetry.newsprompter.cloud.Notifications
 import com.andrewmetry.newsprompter.data.Assignment
 import com.andrewmetry.newsprompter.data.TextTools
@@ -61,7 +62,7 @@ fun AssignmentsTab(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val all by AppGraph.assignments.items.collectAsState()
-    val cloud by CloudSync.status.collectAsState()
+    val drive by DriveSync.status.collectAsState()
     val visible = remember(all) {
         all.filter { !it.hidden }.sortedByDescending { it.createdAt ?: it.receivedAt }
     }
@@ -74,25 +75,26 @@ fun AssignmentsTab(
     }
     OnResume { notificationsOn = Notifications.canPost(context) }
 
+    val signIn = rememberDriveSignIn { _, message -> scope.launch { snackbar.showSnackbar(message) } }
+
     fun checkForNew() {
         if (refreshing) return
+        if (!DriveSync.isSignedIn) {
+            signIn()
+            return
+        }
         refreshing = true
         scope.launch {
-            val message = if (cloud !is CloudStatus.Ready) {
-                if (CloudSync.connect()) "Connected. You're up to date."
-                else (CloudSync.status.value as? CloudStatus.Problem)?.message ?: "Cloud isn't connected yet."
-            } else {
-                CloudSync.refreshAssignments().fold(
-                    onSuccess = { n ->
-                        when (n) {
-                            0 -> "You're up to date."
-                            1 -> "1 new assignment."
-                            else -> "$n new assignments."
-                        }
-                    },
-                    onFailure = { CloudSync.friendlyMessage(it) },
-                )
-            }
+            val message = DriveSync.refreshAssignments().fold(
+                onSuccess = { n ->
+                    when (n) {
+                        0 -> "You're up to date."
+                        1 -> "1 new assignment."
+                        else -> "$n new assignments."
+                    }
+                },
+                onFailure = { DriveSync.friendlyMessage(it) },
+            )
             refreshing = false
             snackbar.showSnackbar(message)
         }
@@ -106,7 +108,7 @@ fun AssignmentsTab(
         item {
             ScreenHeader(
                 title = "Assignments",
-                subtitle = "Stories from your assistant, ready to film",
+                subtitle = "From Google Drive › News Prompter › Assignments",
             ) {
                 if (refreshing) {
                     CircularProgressIndicator(
@@ -122,22 +124,33 @@ fun AssignmentsTab(
                         onClick = { checkForNew() },
                         minHeight = 44.dp,
                         horizontalPadding = 12.dp,
-                        enabled = cloud !is CloudStatus.NotConfigured,
                     )
                 }
             }
         }
 
-        when (val status = cloud) {
-            CloudStatus.NotConfigured -> item {
+        when (val status = drive) {
+            DriveStatus.NotSignedIn -> item {
                 NoticeBanner(
-                    title = "Cloud not connected yet",
-                    message = "This build still has the placeholder Firebase file, so assignments can't arrive. Add your real google-services.json (README → Firebase setup) and rebuild.",
+                    title = "Connect Google Drive",
+                    message = "Assignments come from your Google Drive “Assignments” folder. Sign in with Google (${com.andrewmetry.newsprompter.drive.DriveConfig.EXPECTED_ACCOUNT}) to receive them.",
                     tone = NP.Blue,
+                    actionLabel = "Sign in with Google",
+                    onAction = signIn,
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
-            is CloudStatus.Problem -> item {
+            DriveStatus.NeedsApproval -> item {
+                NoticeBanner(
+                    title = "Google Drive needs your OK again",
+                    message = "Google asked to confirm Drive access. Tap below — it takes a few seconds.",
+                    tone = NP.Gold,
+                    actionLabel = "Sign in with Google",
+                    onAction = signIn,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+            }
+            is DriveStatus.Problem -> item {
                 NoticeBanner(
                     title = "Can't reach your assignments right now",
                     message = status.message,
@@ -187,7 +200,7 @@ fun AssignmentsTab(
                     scope.launch {
                         val script = assignment.script
                         if (script == null) {
-                            snackbar.showSnackbar("The script is still downloading. Tap Film now to load it first.")
+                            snackbar.showSnackbar("The script is still in Google Drive. Tap Film now to load it first.")
                         } else {
                             AppGraph.scripts.save(null, assignment.headline, script)
                             snackbar.showSnackbar("Saved to Scripts. You can edit it there.")
@@ -203,7 +216,7 @@ fun AssignmentsTab(
     toDelete?.let { a ->
         ConfirmDialog(
             title = "Remove this assignment?",
-            message = "“${a.headline}” will be removed from your inbox. Videos you already recorded for it are kept.",
+            message = "“${a.headline}” will be hidden from your inbox on this phone. The file in Google Drive and any videos you recorded are kept.",
             confirmLabel = "Remove",
             onConfirm = {
                 scope.launch { AppGraph.assignments.hide(a.id) }
@@ -223,9 +236,12 @@ private fun AssignmentCard(
     modifier: Modifier = Modifier,
 ) {
     val isNew = !assignment.opened
-    AppCard(modifier, highlight = if (isNew) NP.Gold else null) {
+    AppCard(modifier, highlight = if (isNew && !assignment.done) NP.Gold else null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (isNew) {
+            if (assignment.done) {
+                StatusPill("FILMED · DONE", NP.Green)
+                Spacer(Modifier.width(10.dp))
+            } else if (isNew) {
                 StatusPill("NEW", NP.Red)
                 Spacer(Modifier.width(10.dp))
             }
@@ -256,7 +272,7 @@ private fun AssignmentCard(
             )
         } else {
             Text(
-                "The full script is still downloading. Tap Film now to load it.",
+                "The full script is still in Google Drive. Tap Film now to load it.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = NP.Gold,
             )

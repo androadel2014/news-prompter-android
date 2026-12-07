@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +52,7 @@ import com.andrewmetry.newsprompter.cloud.Notifications
 import com.andrewmetry.newsprompter.ui.components.PrimaryButton
 import com.andrewmetry.newsprompter.ui.components.QuietButton
 import com.andrewmetry.newsprompter.ui.components.SecondaryButton
+import com.andrewmetry.newsprompter.ui.components.rememberDriveSignIn
 import com.andrewmetry.newsprompter.ui.theme.NP
 import com.andrewmetry.newsprompter.util.OnResume
 import com.andrewmetry.newsprompter.util.openNotificationSettings
@@ -69,13 +71,13 @@ private val pages = listOf(
     IntroPage(
         kicker = "BREAKING NEWS",
         title = "Stories arrive as alerts",
-        body = "When your assistant sends a story, it pops up on screen. Tap it and the script opens in the prompter, ready to film.",
+        body = "When your assistant drops a story into your Drive, it pops up on screen. Tap it and the script opens in the prompter, ready to film.",
         art = Art.BELL,
     ),
     IntroPage(
-        kicker = "ALLOW NOTIFICATIONS",
+        kicker = "CONNECT & ALLOW ALERTS",
         title = "Don't miss a story",
-        body = "Allow notifications so new assignments appear on your screen right away. When you finish recording, the video uploads to your assistant automatically.",
+        body = "Sign in with Google so assignments arrive from your Drive and finished videos upload to it automatically. Allow notifications so new stories pop up right away.",
         art = Art.UPLOAD,
     ),
 )
@@ -91,6 +93,9 @@ fun OnboardingScreen(onFinished: () -> Unit) {
         notificationsOn = Notifications.canPost(context)
     }
     OnResume { notificationsOn = Notifications.canPost(context) }
+    val driveEmail by AppGraph.settings.driveEmail.collectAsState()
+    var signInMessage by remember { mutableStateOf<String?>(null) }
+    val signIn = rememberDriveSignIn { _, msg -> signInMessage = msg }
 
     Box(
         Modifier
@@ -169,6 +174,28 @@ fun OnboardingScreen(onFinished: () -> Unit) {
                         modifier = Modifier.fillMaxWidth(),
                     )
                 } else {
+                    if (driveEmail == null) {
+                        SecondaryButton(
+                            "Sign in with Google (Drive)",
+                            onClick = signIn,
+                            modifier = Modifier.fillMaxWidth(),
+                            tint = NP.Gold,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                    } else {
+                        Text(
+                            "Google Drive connected: $driveEmail",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = NP.Green,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 10.dp),
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    signInMessage?.takeIf { driveEmail == null }?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = NP.Gold, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
+                    }
                     if (!notificationsOn) {
                         PrimaryButton(
                             "Allow notifications",

@@ -1,8 +1,9 @@
 package com.andrewmetry.newsprompter
 
 import android.app.Application
-import com.andrewmetry.newsprompter.cloud.CloudSync
 import com.andrewmetry.newsprompter.cloud.Notifications
+import com.andrewmetry.newsprompter.cloud.Push
+import com.andrewmetry.newsprompter.drive.DriveSync
 import com.andrewmetry.newsprompter.upload.UploadScheduler
 import kotlinx.coroutines.launch
 
@@ -16,6 +17,7 @@ class NewsPrompterApp : Application() {
             // Any upload interrupted by an app/phone shutdown is put back in the queue.
             UploadScheduler.reconcile(this@NewsPrompterApp)
         }
-        CloudSync.start(this)
+        Push.start(this)        // FCM only (and fcm-token.txt handoff if signed in)
+        DriveSync.start(this)   // silent Drive reconnect + assignments refresh if signed in
     }
 }

@@ -30,8 +30,10 @@ fun signingValue(env: String, prop: String): String? =
 val keystorePath = signingValue("SIGNING_KEYSTORE_PATH", "storeFile")
 val hasReleaseSigning = keystorePath != null && file(keystorePath).exists()
 
-// Play needs a higher versionCode for every upload. CI uses the workflow run number.
-val ciVersionCode = System.getenv("VERSION_CODE")?.toIntOrNull()
+// Play needs a higher versionCode for every upload. CI passes the workflow run number;
+// MIN_VERSION_CODE guarantees this release is above the live 1.0.6 (versionCode 6).
+val MIN_VERSION_CODE = 7
+val appVersionCode = maxOf(MIN_VERSION_CODE, System.getenv("VERSION_CODE")?.toIntOrNull() ?: 0)
 
 android {
     namespace = "com.andrewmetry.newsprompter"
@@ -41,8 +43,8 @@ android {
         applicationId = appId
         minSdk = 26
         targetSdk = 36
-        versionCode = ciVersionCode ?: 1
-        versionName = "1.0.${ciVersionCode ?: 1}"
+        versionCode = appVersionCode
+        versionName = "1.0.$appVersionCode"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -120,18 +122,12 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.video)
     implementation(libs.androidx.camera.view)
-    // CameraX exposes Guava's ListenableFuture (ProcessCameraProvider.getInstance);
-    // the class itself ships in concurrent-futures (listenablefuture:1.0 is an empty stub).
-    implementation("androidx.concurrent:concurrent-futures:1.2.0")
-    implementation("com.google.guava:guava:32.1.2-android")
 
     implementation(libs.androidx.work.runtime.ktx)
 
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.messaging)
-    implementation(libs.firebase.storage)
-    implementation(libs.firebase.firestore)
-    implementation(libs.firebase.auth)
+    implementation(libs.play.services.auth)
 
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.play.services)

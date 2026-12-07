@@ -32,7 +32,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.andrewmetry.newsprompter.AppGraph
-import com.andrewmetry.newsprompter.cloud.CloudConfig
+import com.andrewmetry.newsprompter.drive.DriveSync
+import com.andrewmetry.newsprompter.ui.components.rememberDriveSignIn
 import com.andrewmetry.newsprompter.data.Recording
 import com.andrewmetry.newsprompter.data.UploadState
 import com.andrewmetry.newsprompter.ui.components.AppCard
@@ -72,7 +73,8 @@ fun RecordingsTab(
     val scope = rememberCoroutineScope()
     val recordings by AppGraph.recordings.items.collectAsState()
     val sorted = remember(recordings) { recordings.sortedByDescending { it.createdAt } }
-    val cloudReady = remember { CloudConfig.isConfigured(context) }
+    val driveEmail by AppGraph.settings.driveEmail.collectAsState()
+    val signIn = rememberDriveSignIn { _, message -> scope.launch { snackbar.showSnackbar(message) } }
     var toDelete by remember { mutableStateOf<Recording?>(null) }
 
     val waiting = sorted.count { it.uploadState == UploadState.WAITING }
@@ -92,12 +94,14 @@ fun RecordingsTab(
     ) {
         item { ScreenHeader("My recordings", subtitle) }
 
-        if (!cloudReady && sorted.isNotEmpty()) {
+        if (driveEmail == null && sorted.any { it.uploadState != UploadState.UPLOADED }) {
             item {
                 NoticeBanner(
-                    title = "Uploads are paused",
-                    message = "Cloud isn't connected in this build yet, so videos stay safely on this phone. They upload automatically once the real Firebase file is added (see README).",
+                    title = "Uploads are waiting for Google Drive",
+                    message = "Your videos are safe on this phone. Sign in with Google and they upload to News Prompter › Recordings automatically.",
                     tone = NP.Blue,
+                    actionLabel = "Sign in with Google",
+                    onAction = signIn,
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
@@ -107,7 +111,7 @@ fun RecordingsTab(
             item {
                 EmptyState(
                     title = "No recordings yet",
-                    message = "Open a script, turn the camera on and tap Start video recording. Your videos appear here and upload to your assistant automatically.",
+                    message = "Open a script, turn the camera on and tap Start recording. Your videos appear here and upload to your assistant automatically.",
                     glyph = "●",
                     actionLabel = "Go to Scripts",
                     onAction = onGoToScripts,
@@ -122,7 +126,10 @@ fun RecordingsTab(
                     scope.launch {
                         AppGraph.recordings.modify(rec.id) { it.copy(lastError = null) }
                         UploadScheduler.enqueue(context, rec.id, restart = true)
-                        snackbar.showSnackbar("Upload started. It keeps going even if you close the app.")
+                        snackbar.showSnackbar(
+                            if (DriveSync.isSignedIn) "Upload started. It keeps going even if you close the app."
+                            else "Sign in with Google first — the upload starts right after."
+                        )
                     }
                 },
                 onPlay = {
@@ -148,7 +155,7 @@ fun RecordingsTab(
             message = if (notUploaded)
                 "This video hasn't uploaded yet. Deleting removes it from this phone for good, and your assistant won't get it."
             else
-                "The video is removed from this phone. The uploaded copy stays in the cloud for your assistant.",
+                "The video is removed from this phone. The uploaded copy stays in Google Drive for your assistant.",
             confirmLabel = "Delete recording",
             onConfirm = {
                 UploadScheduler.cancel(context, rec.id)
@@ -211,7 +218,8 @@ private fun RecordingCard(
         if (recording.uploadState == UploadState.UPLOADED) {
             Spacer(Modifier.height(8.dp))
             Text(
-                "In the cloud at ${recording.storagePath}",
+                "In Google Drive › News Prompter › Recordings › ${recording.remoteName}" +
+                    if (recording.assignmentId != null && !recording.assignmentMarkedDone) "\nMarking the assignment DONE…" else "",
                 style = MaterialTheme.typography.bodySmall,
                 color = NP.Green.copy(alpha = 0.85f),
             )

@@ -1,11 +1,8 @@
 package com.andrewmetry.newsprompter.ui.prompter
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -16,20 +13,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -48,10 +45,12 @@ import com.andrewmetry.newsprompter.ui.theme.NP
 import kotlin.math.roundToInt
 
 /**
- * The scrolling script. Layout trick: a spacer of exactly 38% of the viewport sits above the
- * first paragraph, so at scroll position X the content line under the reading guide is X.
- * That makes "jump to paragraph i" simply scrollTo(top(i) − guide), and keeps the reading
- * position stable when the area is resized (camera toggled, controls hidden).
+ * The scrolling script — a port of teleprompter-v5.html's #stage/#track:
+ *   #track padding: 25vh top, 65vh bottom, 6vw sides   (here: % of the script area)
+ *   p: font-size N px, line-height 1.9, margin-bottom 1.2em, padding 4px 8px, weight 600
+ *   mirror: each paragraph flipped with scaleX(-1)
+ *   #guide: 2px gold line at 38% of the viewport, "◀" marker at the right edge
+ * [tops] receives each paragraph's offsetTop (distance from the top of the scroll content).
  */
 @Composable
 fun PrompterText(
@@ -72,32 +71,29 @@ fun PrompterText(
             .clipToBounds()
     ) {
         val heightPx = constraints.maxHeight.toFloat()
+        val widthPx = constraints.maxWidth.toFloat()
         val guidePx = heightPx * PrompterLimits.GUIDE_FRACTION
         LaunchedEffect(heightPx) { onViewportHeight(heightPx) }
 
         val textSize = fontSize.sp
-        val lineHeight = (fontSize * 1.38f).sp
-        val paragraphGap = (fontSize * 0.55f).dp
+        val lineHeight = (fontSize * PrompterLimits.LINE_HEIGHT).sp
+        val paragraphGap = (fontSize * PrompterLimits.PARAGRAPH_GAP_EM).dp
+        val sidePadding = with(density) { (widthPx * 0.06f).toDp() }
 
         Column(
             Modifier
                 .fillMaxSize()
-                .graphicsLayer { scaleX = if (mirror) -1f else 1f }
                 .verticalScroll(scrollState)
-                .padding(horizontal = 22.dp)
+                .padding(horizontal = sidePadding)
         ) {
-            Spacer(Modifier.height(with(density) { guidePx.toDp() }))
+            Spacer(Modifier.height(with(density) { (heightPx * PrompterLimits.TOP_PAD_FRACTION).toDp() }))
             paragraphs.forEachIndexed { index, paragraph ->
                 key(index, paragraph) {
                     val rtl = remember(paragraph) { TextTools.isRtl(paragraph) }
-                    val alpha by animateFloatAsState(
-                        targetValue = if (index == currentIndex) 1f else 0.42f,
-                        animationSpec = tween(220),
-                        label = "paragraphAlpha",
-                    )
+                    val active = index == currentIndex
                     Text(
                         text = paragraph,
-                        color = Color.White,
+                        color = Color(0xFFF5EDD8),
                         style = TextStyle(
                             fontSize = textSize,
                             lineHeight = lineHeight,
@@ -111,74 +107,45 @@ fun PrompterText(
                                 val y = coords.positionInParent().y
                                 if (index < tops.size && tops[index] != y) tops[index] = y
                             }
-                            .graphicsLayer { this.alpha = alpha }
+                            .padding(bottom = paragraphGap)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (active) NP.Gold.copy(alpha = 0.07f) else Color.Transparent)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
+                                indication = ripple(color = NP.Gold),
                             ) { onTapParagraph(index) }
-                            .padding(bottom = paragraphGap),
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .graphicsLayer { scaleX = if (mirror) -1f else 1f },
                     )
                 }
             }
-            Spacer(Modifier.height(with(density) { (heightPx - guidePx).coerceAtLeast(0f).toDp() }))
+            Spacer(Modifier.height(with(density) { (heightPx * PrompterLimits.BOTTOM_PAD_FRACTION).toDp() }))
         }
 
-        EdgeFades()
-        ReadingGuide(guidePx = guidePx, lineHeightPx = with(density) { lineHeight.toPx() })
+        ReadingGuide(guidePx = guidePx)
     }
 }
 
+/** HTML #guide: 2px line rgba(200,164,21,.35) at top:38%, with a gold "◀" at the right. */
 @Composable
-private fun BoxScope.EdgeFades() {
-    Box(
-        Modifier
-            .align(Alignment.TopCenter)
-            .fillMaxWidth()
-            .height(36.dp)
-            .background(Brush.verticalGradient(listOf(NP.PromptBlack, Color.Transparent)))
-    )
-    Box(
-        Modifier
-            .align(Alignment.BottomCenter)
-            .fillMaxWidth()
-            .height(48.dp)
-            .background(Brush.verticalGradient(listOf(Color.Transparent, NP.PromptBlack)))
-    )
-}
-
-/** Gold band + edge markers at 38% of the script area's height. */
-@Composable
-private fun BoxScope.ReadingGuide(guidePx: Float, lineHeightPx: Float) {
+private fun BoxScope.ReadingGuide(guidePx: Float) {
     val density = LocalDensity.current
-    val pad = with(density) { 6.dp.toPx() }
-    val bandTop = (guidePx - pad).roundToInt()
-    val bandHeight = with(density) { (lineHeightPx + pad * 2).toDp() }
+    val lineTop = guidePx.roundToInt()
     Box(
         Modifier
             .align(Alignment.TopStart)
-            .offset { IntOffset(0, bandTop) }
+            .offset { IntOffset(0, lineTop) }
             .fillMaxWidth()
-            .height(bandHeight)
-            .background(
-                Brush.horizontalGradient(
-                    listOf(NP.Gold.copy(alpha = 0.10f), NP.Gold.copy(alpha = 0.04f), NP.Gold.copy(alpha = 0.10f))
-                )
-            )
+            .height(2.dp)
+            .background(Color(0xFFC8A415).copy(alpha = 0.35f))
     )
-    Box(
-        Modifier
-            .align(Alignment.TopStart)
-            .offset { IntOffset(0, bandTop) }
-            .width(5.dp)
-            .height(bandHeight)
-            .background(NP.Gold, RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp))
-    )
-    Box(
-        Modifier
+    val markerTop = lineTop - with(density) { 14.dp.roundToPx() }
+    Text(
+        "◀",
+        color = Color(0xFFC8A415),
+        fontSize = 22.sp,
+        modifier = Modifier
             .align(Alignment.TopEnd)
-            .offset { IntOffset(0, bandTop) }
-            .width(5.dp)
-            .height(bandHeight)
-            .background(NP.Gold, RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp))
+            .offset { IntOffset(-with(density) { 4.dp.roundToPx() }, markerTop) },
     )
 }

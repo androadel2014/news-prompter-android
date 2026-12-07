@@ -57,7 +57,7 @@ object SampleScripts {
         This is a practice script so you can feel how the prompter moves. The highlighted paragraph sits on the reading guide, a little above the middle of the script area.
         Press Play to start scrolling. Use minus and plus to change the speed by exactly one step per tap, or drag the slider for bigger changes.
         Tap any paragraph to jump to it, or use Previous and Next.
-        When you're ready, turn the camera on and press Start video recording. Your video saves on the phone and uploads to your assistant automatically.
+        When you're ready, turn the camera on and press Start recording. Your video saves on the phone and uploads to your assistant automatically.
         That's all for now. Thanks for watching.
     """.trimIndent()
 

@@ -1,79 +1,73 @@
 #!/usr/bin/env python3
 """
-download_recordings.py — download videos uploaded by the News Prompter app.
+download_recordings.py — download new videos from News Prompter / Recordings in Google Drive.
 
-Videos live in Firebase Storage at:
-    recordings/<assignment_id or 'free'>/<yyyy-MM-dd_HH-mm-ss>.mp4
-
-Files already downloaded (same size) are skipped, so it is safe to run repeatedly.
-
-Credentials: same as send_assignment.py (NEWS_PROMPTER_SERVICE_ACCOUNT).
-Bucket:      NEWS_PROMPTER_BUCKET, or --bucket, or "<project_id>.firebasestorage.app"
-             (older projects use "<project_id>.appspot.com"; see google-services.json "storage_bucket").
+The app names uploads "<assignment_id or free>__<yyyyMMdd-HHmmss>.mp4".
+Files already downloaded with the same size are skipped, so it's safe to run repeatedly.
 
 Examples
-  python download_recordings.py
+  python download_recordings.py                          # everything new → ./downloads/
   python download_recordings.py --assignment 20261207-143705-a1b2c3
-  python download_recordings.py --out ~/Videos/news --list
+  python download_recordings.py --list                   # just show what's in Drive
+  python download_recordings.py --out ~/Videos/news
 """
 
 from __future__ import annotations
 
 import argparse
-import os
+import io
 import sys
 from pathlib import Path
 
-from send_assignment import die, load_credentials
+from drive_common import RECORDINGS_FOLDER_ID, die, drive_service, list_folder
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Download News Prompter recordings from Firebase Storage.")
+    parser = argparse.ArgumentParser(description="Download News Prompter recordings from Google Drive.")
     parser.add_argument("--out", default="downloads", help="Folder to save videos into (default: ./downloads).")
-    parser.add_argument("--assignment", help="Only this assignment id (use 'free' for free recordings).")
-    parser.add_argument("--bucket", help="Storage bucket name (overrides NEWS_PROMPTER_BUCKET).")
-    parser.add_argument("--list", action="store_true", help="Only list what's in the cloud; don't download.")
+    parser.add_argument("--assignment", help="Only videos for this assignment id (use 'free' for free recordings).")
+    parser.add_argument("--list", action="store_true", help="Only list what's in Drive; don't download.")
     args = parser.parse_args()
 
-    try:
-        import firebase_admin
-        from firebase_admin import storage
-    except ImportError:
-        die("firebase-admin is not installed. Run: pip install -r requirements.txt")
-
-    cred = load_credentials()
-    bucket_name = args.bucket or os.environ.get("NEWS_PROMPTER_BUCKET", "").strip()
-    if not bucket_name:
-        project_id = getattr(cred, "project_id", None)
-        if not project_id:
-            die("Can't work out the bucket name. Pass --bucket or set NEWS_PROMPTER_BUCKET.")
-        bucket_name = f"{project_id}.firebasestorage.app"
-    firebase_admin.initialize_app(cred, {"storageBucket": bucket_name})
-    bucket = storage.bucket()
-
-    prefix = "recordings/" + (f"{args.assignment.strip('/')}/" if args.assignment else "")
-    blobs = [b for b in bucket.list_blobs(prefix=prefix) if b.name.endswith(".mp4")]
-    if not blobs:
-        print(f"No recordings found under gs://{bucket_name}/{prefix}")
+    service = drive_service()
+    query = "mimeType contains 'video/' or name contains '.mp4'"
+    if args.assignment:
+        query = f"name contains '{args.assignment.replace(chr(39), '')}__'"
+    files = [f for f in list_folder(service, RECORDINGS_FOLDER_ID, query) if f["name"].lower().endswith(".mp4")]
+    if args.assignment:
+        files = [f for f in files if f["name"].startswith(args.assignment + "__")]
+    if not files:
+        print("No recordings found in News Prompter / Recordings.")
         return
+
+    from googleapiclient.http import MediaIoBaseDownload
 
     out_root = Path(args.out).expanduser()
     downloaded = skipped = 0
-    for blob in sorted(blobs, key=lambda b: b.name):
-        size_mb = (blob.size or 0) / (1024 * 1024)
-        meta = blob.metadata or {}
-        title = meta.get("scriptTitle", "")
+    for f in sorted(files, key=lambda x: x["name"]):
+        size = int(f.get("size", 0))
+        mb = size / (1024 * 1024)
         if args.list:
-            print(f"{blob.name}  ({size_mb:.1f} MB)  {title}")
+            print(f"{f['name']}  ({mb:.1f} MB)  uploaded {f.get('createdTime', '')}")
             continue
-        target = out_root / Path(blob.name).relative_to("recordings")
-        if target.exists() and target.stat().st_size == blob.size:
+        target = out_root / f["name"]
+        if target.exists() and target.stat().st_size == size:
             skipped += 1
             continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        print(f"Downloading {blob.name} ({size_mb:.1f} MB) {title}")
-        blob.download_to_filename(str(target))
+        out_root.mkdir(parents=True, exist_ok=True)
+        print(f"Downloading {f['name']} ({mb:.1f} MB)…", flush=True)
+        partial = target.with_suffix(".mp4.part")
+        with io.FileIO(partial, "wb") as fh:
+            request = service.files().get_media(fileId=f["id"], supportsAllDrives=True)
+            downloader = MediaIoBaseDownload(fh, request, chunksize=16 * 1024 * 1024)
+            done = False
+            while not done:
+                status, done = downloader.next_chunk()
+                if status:
+                    print(f"  {int(status.progress() * 100)}%", end="\r", flush=True)
+        partial.replace(target)
         downloaded += 1
+        print(f"  saved {target}")
 
     if not args.list:
         print(f"Done. {downloaded} downloaded, {skipped} already present → {out_root.resolve()}")
