@@ -107,7 +107,7 @@ fun RecordingsTab(
             item {
                 EmptyState(
                     title = "No recordings yet",
-                    message = "Open a script, turn the camera on and tap Start recording. Your videos appear here and upload to your assistant automatically.",
+                    message = "Open a script, turn the camera on and tap Start video recording. Your videos appear here and upload to your assistant automatically.",
                     glyph = "●",
                     actionLabel = "Go to Scripts",
                     onAction = onGoToScripts,

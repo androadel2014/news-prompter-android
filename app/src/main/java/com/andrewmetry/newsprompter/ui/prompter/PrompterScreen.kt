@@ -375,7 +375,17 @@ private fun PrompterContent(
         toggleMoreOptions = { AppGraph.settings.update { it.copy(moreOptionsOpen = !it.moreOptionsOpen) } },
         toggleRecord = {
             if (recorder.isRecording) recorder.stop()
-            else if (canRecord) recorder.start(scriptTitle = title, assignmentId = assignmentId)
+            else if (!settings.cameraEnabled) {
+                // Camera was off: turn it back on instead of doing nothing.
+                AppGraph.settings.update { it.copy(cameraEnabled = true) }
+            } else if (!cameraGranted || !micGranted) {
+                // No preview / dead button until permission is granted: tapping
+                // record asks for it (or opens phone settings if already denied).
+                if (askedCamera) context.openAppSettings()
+                else permissionLauncher.launch(
+                    arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+                )
+            } else if (canRecord) recorder.start(scriptTitle = title, assignmentId = assignmentId)
         },
     )
 

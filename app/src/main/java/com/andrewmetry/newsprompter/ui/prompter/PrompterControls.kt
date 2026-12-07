@@ -83,10 +83,10 @@ fun RecordButton(
     compact: Boolean = false,
 ) {
     val label = when {
-        isRecording && compact -> "■  Stop  ${Format.duration(elapsedMs)}"
-        isRecording -> "■  STOP RECORDING   ${Format.duration(elapsedMs)}"
-        compact -> "●  Start recording"
-        else -> "●  START RECORDING"
+        isRecording && compact -> "■  Stop video  ${Format.duration(elapsedMs)}"
+        isRecording -> "■  STOP VIDEO RECORDING   ${Format.duration(elapsedMs)}"
+        compact -> "●  Start video recording"
+        else -> "●  START VIDEO RECORDING"
     }
     Button(
         onClick = onClick,
@@ -148,6 +148,15 @@ fun ControlPanel(
                     enabled = canRecord || isRecording,
                     onClick = actions.toggleRecord,
                     modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                // Camera was turned off (e.g. from the permission card): never leave
+                // the user with no way back to video — one tap re-enables it.
+                SecondaryButton(
+                    "🎥  Turn camera ON — film video",
+                    onClick = actions.toggleCamera,
+                    modifier = Modifier.fillMaxWidth(),
+                    minHeight = 60.dp,
                 )
             }
 
