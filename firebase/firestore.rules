@@ -1,0 +1,16 @@
+rules_version = '2';
+
+// News Prompter — Firestore rules
+// The app (signed in anonymously) may READ assignments.
+// Only kiko-sender (Admin SDK, which bypasses these rules) may write them.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /assignments/{assignmentId} {
+      allow read: if request.auth != null;
+      allow write: if false;
+    }
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

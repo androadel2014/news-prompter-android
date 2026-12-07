@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Adaptive icon foreground (108dp canvas, art kept inside the 66dp safe zone). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Prompter screen frame -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFF2B544"
+        android:strokeWidth="3"
+        android:pathData="M36,30h36a6,6 0,0 1,6 6v36a6,6 0,0 1,-6 6h-36a6,6 0,0 1,-6 -6v-36a6,6 0,0 1,6 -6z" />
+    <!-- Reading guide band -->
+    <path
+        android:fillColor="#33F2B544"
+        android:pathData="M33,46h42v8h-42z" />
+    <!-- Script lines -->
+    <path android:fillColor="#FFF4F5F8" android:pathData="M38,48h32a2,2 0,0 1,0 4h-32a2,2 0,0 1,0 -4z" />
+    <path android:fillColor="#80F4F5F8" android:pathData="M38,40h24a2,2 0,0 1,0 4h-24a2,2 0,0 1,0 -4z" />
+    <path android:fillColor="#80F4F5F8" android:pathData="M38,58h28a2,2 0,0 1,0 4h-28a2,2 0,0 1,0 -4z" />
+    <path android:fillColor="#4DF4F5F8" android:pathData="M38,66h18a2,2 0,0 1,0 4h-18a2,2 0,0 1,0 -4z" />
+    <!-- Record dot -->
+    <path
+        android:fillColor="#FFFF3D4A"
+        android:pathData="M70,62a6,6 0,1 1,0 12a6,6 0,1 1,0 -12z" />
+</vector>

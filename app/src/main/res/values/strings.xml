@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">News Prompter</string>
+    <string name="channel_assignments_name">News assignments</string>
+    <string name="channel_assignments_desc">Breaking stories from your assistant that need filming now.</string>
+</resources>

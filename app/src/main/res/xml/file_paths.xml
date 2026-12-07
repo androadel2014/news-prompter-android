@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Recordings live in app-specific storage: Android/data/<app>/files/Movies/recordings -->
+    <external-files-path name="movies" path="Movies/" />
+    <!-- Fallback location if external app storage is unavailable -->
+    <files-path name="internal" path="." />
+</paths>

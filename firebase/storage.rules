@@ -1,0 +1,21 @@
+rules_version = '2';
+
+// News Prompter — Cloud Storage rules
+// The app (signed in anonymously) may UPLOAD videos to recordings/<folder>/<file>.mp4,
+// up to 4 GB each. It cannot list, read, overwrite or delete anything.
+// The assistant downloads with the Firebase console or kiko-sender/download_recordings.py
+// (Admin SDK, which bypasses these rules).
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /recordings/{folder}/{file} {
+      allow create: if request.auth != null
+                    && file.matches('.*\\.mp4')
+                    && request.resource.size < 4 * 1024 * 1024 * 1024
+                    && request.resource.contentType.matches('video/.*');
+      allow read, update, delete: if false;
+    }
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
