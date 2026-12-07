@@ -123,6 +123,7 @@ dependencies {
     // CameraX exposes Guava's ListenableFuture (ProcessCameraProvider.getInstance);
     // the class itself ships in concurrent-futures (listenablefuture:1.0 is an empty stub).
     implementation("androidx.concurrent:concurrent-futures:1.2.0")
+    implementation("com.google.guava:guava:32.1.2-android")
 
     implementation(libs.androidx.work.runtime.ktx)
 

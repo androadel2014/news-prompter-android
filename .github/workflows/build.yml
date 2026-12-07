@@ -60,6 +60,12 @@ jobs:
           echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload-keystore.jks"
           echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/upload-keystore.jks" >> "$GITHUB_ENV"
 
+      - name: Debug compile classpath (futures/guava resolution)
+        continue-on-error: true
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon :app:dependencies --configuration releaseCompileClasspath | grep -iE "guava|concurrent|listenable" || true
+
       - name: Build signed release bundle
         env:
           SIGNING_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
